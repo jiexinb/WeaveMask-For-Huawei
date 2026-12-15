@@ -277,7 +277,9 @@ fun Project.setupMainApk() {
             versionName = Config.version
             versionCode = Config.versionCode
             ndk {
-                abiFilters += ABI_SUPPORT_LIST
+                // Follow config.prop's abiList so a single-ABI build really
+                // drops the other ABI from the APK (not just from native build).
+                abiFilters += Config.abiList
                 // 发布包不需要调试符号：FULL 会把 .so 的符号表打进 APK，
                 // NONE 显著减小体积（native 崩溃堆栈由 tombstone 提供，无影响）。
                 debugSymbolLevel = "NONE"
