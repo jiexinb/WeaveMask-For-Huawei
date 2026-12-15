@@ -1,7 +1,6 @@
 package io.github.seyud.weave.core.tasks
 
 import android.net.Uri
-import android.system.Os
 import androidx.core.net.toFile
 import io.github.seyud.weave.core.AppContext
 import io.github.seyud.weave.core.Const
@@ -63,19 +62,6 @@ open class FlashZip(
         val binary = File(installDir, "update-binary")
         try {
             AppContext.assets.open("module_installer.sh").use { it.copyTo(binary.outputStream()) }
-            // Ship a known-good util_functions.sh + busybox alongside the installer.
-            // module_installer.sh uses these to repair /data/adb/magisk before
-            // installing, so a stale/corrupt on-device environment (which used to
-            // extract only module.prop and drop all scripts / *.so) can't break
-            // module installation again.
-            AppContext.assets.open("util_functions.sh").use { input ->
-                File(installDir, "util_functions.sh").outputStream().use { input.copyTo(it) }
-            }
-            val busybox = File(AppContext.applicationInfo.nativeLibraryDir, "libbusybox.so")
-            val busyboxLink = File(installDir, "busybox")
-            if (busybox.exists() && !busyboxLink.exists()) {
-                Os.symlink(busybox.path, busyboxLink.path)
-            }
         } catch (e: IOException) {
             console.add("! Unzip error")
             throw e
@@ -84,8 +70,7 @@ open class FlashZip(
         console.add("- Installing ${mUri.displayName}")
 
         // 路径来自外部（URI/缓存目录），按 shell 单词引用，别让 shell 解释
-        // 第 4 个参数是 bundled 环境目录，module_installer.sh 据此修复设备环境
-        return runner("sh ${binary.path.shellQuoted()} dummy 1 ${zipFile.path.shellQuoted()} ${installDir.path.shellQuoted()}")
+        return runner("sh ${binary.path.shellQuoted()} dummy 1 ${zipFile.path.shellQuoted()}")
     }
 
     open suspend fun exec() = withContext(Dispatchers.IO) {
