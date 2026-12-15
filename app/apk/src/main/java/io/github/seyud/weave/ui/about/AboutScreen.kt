@@ -197,7 +197,7 @@ private fun AboutScreenLegacy(
                     ArrowPreference(
                         title = stringResource(CoreR.string.about_view_source_code),
                         summary = stringResource(CoreR.string.about_view_source_code_summary),
-                        onClick = { onLinkPressed("https://github.com/Seyud/WeaveMask") }
+                        onClick = { onLinkPressed("https://github.com/jiexinb/WeaveMask-For-Huawei") }
                     )
                     ArrowPreference(
                         title = stringResource(CoreR.string.about_join_telegram),
@@ -552,7 +552,7 @@ private fun AboutContentBody(
                         ArrowPreference(
                             title = stringResource(CoreR.string.about_view_source_code),
                             summary = stringResource(CoreR.string.about_view_source_code_summary),
-                            onClick = { onLinkPressed("https://github.com/Seyud/WeaveMask") }
+                            onClick = { onLinkPressed("https://github.com/jiexinb/WeaveMask-For-Huawei") }
                         )
                         ArrowPreference(
                             title = stringResource(CoreR.string.about_join_telegram),

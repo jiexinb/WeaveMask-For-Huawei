@@ -133,7 +133,7 @@ open class RecoveryGptProcessor(
     @Throws(IOException::class)
     protected open suspend fun onVendorBoot(image: ExtendedFile) {
         val success = Shell.cmd("patch_al_vendor_boot $workingDir $image")
-            .to(console, logs).exec().isSuccess
+            .to(console, console).exec().isSuccess
         if (!success) {
             throw IOException("Failed to patch $VENDOR_BOOT")
         }

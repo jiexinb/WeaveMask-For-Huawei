@@ -153,6 +153,24 @@ object Config : PreferenceConfig, DBConfig {
     @JvmField var keepVerity = false
     @JvmField var keepEnc = false
     @JvmField var recovery = false
+    // vbmeta / SELinux patching are optional install options. They default OFF:
+    // the sub-options stay collapsed until the user opts in by ticking the
+    // parent switch, so a fresh install shows a clean options card.
+    @JvmField var patchVbmeta = false
+    @JvmField var patchSelinux = false
+
+    // SELinux enforcement mode applied to the patched sepolicy:
+    //  0 = enforcing (strict), 1 = permissive (宽容, log but do not block).
+    @JvmField var selinuxMode = 0
+
+    // vbmeta patch details, exposed as user selectable options:
+    //  arch    : "" (auto / device ABI), "arm64", "arm", "x86"
+    //  hash    : "sha256", "sha1"
+    //  version : "v2", "v1"
+    @JvmField var vbmetaArch = ""
+    @JvmField var vbmetaHash = "sha256"
+    @JvmField var vbmetaVersion = "v2"
+
     var denyList = false
 
     var askedHome by preference(Key.ASKED_HOME, false)

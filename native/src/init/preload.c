@@ -1,29 +1,40 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <unistd.h>
-
-#include "init.hpp"
+#include <dlfcn.h>
 
 __attribute__((constructor))
 static void preload_init() {
     // Make sure our next exec won't get bugged
     unsetenv("LD_PRELOAD");
-    unlink(PRELOAD_LIB);
+    unlink("/dev/preload.so");
 }
 
 int security_load_policy(void *data, size_t len) {
-    int policy = open(PRELOAD_POLICY, O_WRONLY | O_CREAT, 0644);
-    if (policy < 0) return -1;
-
-    // Write the policy
-    write(policy, data, len);
-    close(policy);
+    // v28.1 implementation (reverted from v29+):
+    // Call through to the real security_load_policy via dlsym(RTLD_NEXT).
+    //
+    // v29+ changed this to dump the policy to /dev/sepolicy and wait on
+    // /dev/ack, which requires LD_PRELOAD to actually intercept the symbol.
+    // On Huawei / Kirin devices security_load_policy is statically compiled
+    // into init, so LD_PRELOAD cannot hook it and sepolicy is never patched
+    // (upstream issue #9950: root denied, app reports not installed).
+    //
+    // Restoring v28.1 behavior means the real function writes the policy into
+    // the selinuxfs "load" node, which magiskinit bind-mounts to a file; the
+    // following read of the "enforce" node (bind-mounted to a FIFO) blocks
+    // init until magiskinit has patched and loaded the policy. This works
+    // regardless of whether the LD_PRELOAD hook actually took effect.
+    int (*load_policy)(void *, size_t) = dlsym(RTLD_NEXT, "security_load_policy");
+    // Skip checking errors, because if we cannot find the symbol, there
+    // isn't much we can do other than crashing anyways.
+    int result = load_policy(data, len);
 
     // Wait for ack
-    int ack = open(PRELOAD_ACK, O_RDONLY);
+    int fd = open("/sys/fs/selinux/enforce", O_RDONLY);
     char c;
-    read(ack, &c, 1);
-    close(ack);
+    read(fd, &c, 1);
+    close(fd);
 
-    return 0;
+    return result;
 }

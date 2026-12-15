@@ -27,6 +27,8 @@ impl MagiskInit {
                 boot_mode: [0; 16],
                 partition_map: Vec::new(),
             },
+            patch_selinux: true,
+            selinux_mode: 0,
         }
     }
 

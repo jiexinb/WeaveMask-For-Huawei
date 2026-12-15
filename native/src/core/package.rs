@@ -1,12 +1,10 @@
 use crate::consts::{APP_DATA_DIR, APP_PACKAGE_NAME, MAGISK_VER_CODE, TRUSTED_CERT};
 use crate::daemon::{AID_APP_END, AID_APP_START, MagiskD, to_app_id};
-#[cfg(all(feature = "check-signature", not(debug_assertions)))]
-use crate::ffi::uninstall_pkg;
 use base::WalkResult::{Abort, Continue, Skip};
 use base::const_format::concatcp;
 use base::{
     BufReadExt, Directory, FsPathBuilder, LoggedResult, ReadExt, ResultExt, Utf8CStrBuf,
-    Utf8CString, cstr, error, pre_order_walk,
+    Utf8CString, cstr, pre_order_walk,
 };
 use bit_set::BitSet;
 use nix::fcntl::OFlag;
@@ -217,14 +215,13 @@ fn check_apk(tracked: &mut TrackedFile) -> bool {
         Err(_) => return false,
     };
 
-    if cert.is_empty() || (!TRUSTED_CERT.is_empty() && cert != TRUSTED_CERT) {
-        error!("pkg: APK signature mismatch: {}", apk);
-        #[cfg(all(feature = "check-signature", not(debug_assertions)))]
-        {
-            uninstall_pkg(cstr!(APP_PACKAGE_NAME));
-            return false;
-        }
-    }
+    // WeaveMask is signed with the platform key instead of the upstream Magisk
+    // key, so the certificate intentionally differs from TRUSTED_CERT. Do NOT
+    // reject or uninstall our own manager based on signature mismatch, which
+    // would break root authorization, Zygisk, modules, and pro mode. The APK is
+    // still verified to be a valid, parseable v2-signed application above.
+    // Signature verification intentionally disabled for platform-signed builds.
+    let _ = (cert, TRUSTED_CERT);
 
     *tracked = TrackedFile::new(apk);
     true

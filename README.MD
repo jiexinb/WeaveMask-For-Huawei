@@ -1,52 +1,78 @@
 English | [简体中文](README_CN.md)
 
-# WeaveMask
+# WeaveMask for Huawei
 
 ![](docs/images/logo.png)
 
-A Magisk fork with Miuix UI and enhanced features.
+A Magisk fork for Huawei / Kirin devices, built on Magisk 28.1 sepolicy with a
+Miuix UI and Huawei-specific boot / ramdisk fixes.
+
+> **This is an independent build** maintained at
+> [jiexinb/WeaveMask-For-Huawei](https://github.com/jiexinb/WeaveMask-For-Huawei).
+> It is not affiliated with the upstream Seyud/WeaveMask project.
+
+## Why this build
+
+Huawei and Kirin devices split the kernel and ramdisk across non-standard
+partitions (`ramdisk`, `recovery_ramdisk`, `boot`, ...), and their `init` is
+statically linked, which breaks the sepolicy injection used by Magisk 29+.
+This build:
+
+- Restores the **Magisk 28.1 sepolicy / LD_PRELOAD** injection path, which works
+  on Huawei's static `init`.
+- Prioritizes **ramdisk partitions** when detecting the flash target, so the
+  picker always lists a ramdisk-bearing partition.
+- Hardens **vbmeta / AVB / dm-verity / SELinux** patching so a patched image
+  still boots (required vbmeta and sepolicy patches are always applied).
+- Ships a **platform-signed** APK and drops the manager certificate check, so it
+  can be installed as a system app on Huawei firmware.
+- Keeps only `arm64-v8a` / `armeabi-v7a` native libraries and aggressively
+  shrinks resources for a small install footprint.
 
 ## Features
 
 - **MagiskSU**: Provide root access for applications
 - **Magisk Modules**: Modify read-only partitions by installing modules
 - **MagiskBoot**: The most complete tool for unpacking and repacking Android boot images
-- **Zygisk**: Run code in every Android applications' processes
-- **Whitelist Mode**: Automatically adds all non-system apps to DenyList; only explicitly granted apps can access root. Bidirectional sync with Zygisk Next.
+- **Zygisk**: Run code in every Android application's processes (third-party
+  Zygisk implementations are correctly detected)
+- **Whitelist Mode**: Automatically adds all non-system apps to DenyList; only
+  explicitly granted apps can access root. Bidirectional sync with Zygisk Next.
 - **Module Repository**: Built-in browsing of the [KernelSU module repository](https://modules.kernelsu.org)
 - **WebUI**: Supports module web interfaces with Monet color integration
-- **Customization**: 6 theme modes, Monet color picking, dual home layouts (Classic / Weavsk), blur effects, floating bottom bar, page scaling, multi-icon support
+- **Customization**: 6 theme modes, Monet color picking, dual home layouts
+  (Classic / Weavsk), blur effects, floating bottom bar, page scaling, multi-icon support
 
 ## Downloads
 
-- [GitHub Releases](https://github.com/Seyud/WeaveMask/releases)
-- [Telegram Channel](https://t.me/WeaveMask)
+Grab the latest signed APK from
+[GitHub Releases](https://github.com/jiexinb/WeaveMask-For-Huawei/releases).
 
-## Useful Links
+## Notes before flashing
 
-- [Installation Instruction](https://seyud.github.io/WeaveMask/install.html)
-- [Building and Development](https://seyud.github.io/WeaveMask/build.html)
-- [WeaveMask Documentation](https://seyud.github.io/WeaveMask/)
-- [Zygisk module sample](https://github.com/topjohnwu/zygisk-module-sample)
+See [NOTES.md](NOTES.md) for device-specific caveats; for the full change history
+see [CHANGELOG.md](CHANGELOG.md). In short:
+
+1. Back up your original boot / ramdisk image before patching.
+2. On A/B devices, flash the patched image to **both** slots or disable AVB verification.
+3. If the device fails to boot, restore the backup image via fastboot or a custom recovery.
 
 ## Bug Reports
 
-**Only bug reports from Debug builds will be accepted.**
+Please report issues at
+[GitHub Issues](https://github.com/jiexinb/WeaveMask-For-Huawei/issues).
 
-For installation issues, upload both boot image and install logs.<br>
-For WeaveMask issues, upload boot logcat or dmesg.<br>
-For WeaveMask app crashes, record and upload the logcat when the crash occurs.
+- Installation issues: upload the boot image and the full install log.
+- Boot problems: upload boot logcat or dmesg.
+- App crashes: record and upload the logcat at the time of the crash.
 
-Please report issues at [GitHub Issues](https://github.com/Seyud/WeaveMask/issues).
+## Building
 
-## Translation Contributions
+```bash
+./build.py -vr all
+```
 
-Default string resources for the WeaveMask app and its stub APK are located here:
-
-- `app/core/src/main/res/values/strings.xml`
-- `app/stub-res/src/main/res/values/strings.xml`
-
-Translate each and place them in the respective locations (`[module]/src/main/res/values-[lang]/strings.xml`).
+Signing keys and ABI / version are configured in `config.prop`.
 
 ## Acknowledgements
 
@@ -54,6 +80,7 @@ Translate each and place them in the respective locations (`[module]/src/main/re
 - [Miuix](https://github.com/compose-miuix-ui/miuix)
 - [KernelSU](https://github.com/tiann/KernelSU)
 - [InstallerX-Revived](https://github.com/wxxsfxyzm/InstallerX-Revived)
+- [Seyud/WeaveMask](https://github.com/Seyud/WeaveMask) — upstream project this fork is based on
 
 ## License
 

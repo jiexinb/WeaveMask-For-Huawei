@@ -40,8 +40,8 @@ interface GithubApiServices {
     @GET("/repos/{owner}/{repo}/releases")
     @Headers("Accept: application/vnd.github+json")
     suspend fun fetchReleases(
-        @Path("owner") owner: String = "Seyud",
-        @Path("repo") repo: String = "WeaveMask",
+        @Path("owner") owner: String = "jiexinb",
+        @Path("repo") repo: String = "WeaveMask-For-Huawei",
         @Query("per_page") per: Int = 10,
         @Query("page") page: Int = 1,
     ): Response<MutableList<Release>>
@@ -49,7 +49,7 @@ interface GithubApiServices {
     @GET("/repos/{owner}/{repo}/releases/latest")
     @Headers("Accept: application/vnd.github+json")
     suspend fun fetchLatestRelease(
-        @Path("owner") owner: String = "Seyud",
-        @Path("repo") repo: String = "WeaveMask",
+        @Path("owner") owner: String = "jiexinb",
+        @Path("repo") repo: String = "WeaveMask-For-Huawei",
     ): Release
 }

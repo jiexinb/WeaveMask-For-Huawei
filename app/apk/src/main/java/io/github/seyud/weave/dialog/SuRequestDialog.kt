@@ -206,6 +206,10 @@ private fun SuRequestAppInfo(
     packageName: String,
     isSharedUid: Boolean
 ) {
+    // 缓存应用图标的 Bitmap 转换：倒计时每秒都会触发父级重组，
+    // 若每次重组都执行 icon.toBitmap() 会造成明显卡顿。以 icon 为 key 缓存。
+    val imageBitmap = remember(icon) { icon?.toBitmap()?.asImageBitmap() }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -214,9 +218,9 @@ private fun SuRequestAppInfo(
         horizontalArrangement = Arrangement.Start
     ) {
         // 应用图标
-        if (icon != null) {
+        if (imageBitmap != null) {
             Image(
-                bitmap = icon.toBitmap().asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = null,
                 modifier = Modifier.size(48.dp)
             )

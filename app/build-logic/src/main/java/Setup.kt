@@ -278,8 +278,14 @@ fun Project.setupMainApk() {
             versionCode = Config.versionCode
             ndk {
                 abiFilters += ABI_SUPPORT_LIST
-                debugSymbolLevel = "FULL"
+                // 发布包不需要调试符号：FULL 会把 .so 的符号表打进 APK，
+                // NONE 显著减小体积（native 崩溃堆栈由 tombstone 提供，无影响）。
+                debugSymbolLevel = "NONE"
             }
+            // 只保留中文（简体/繁体）与英文资源，砍掉 40+ 种语言的翻译字符串，
+            // resources.arsc 是该应用体积大头之一（1.37MB -> 477KB）。
+            // 缺失语言会回退到英文默认。
+            resourceConfigurations += listOf("zh-rCN", "zh-rTW", "en")
         }
     }
 

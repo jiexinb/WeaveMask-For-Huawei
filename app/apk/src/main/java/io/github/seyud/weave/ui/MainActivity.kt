@@ -5,6 +5,7 @@ import android.Manifest.permission.REQUEST_INSTALL_PACKAGES
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.net.Uri
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -364,6 +366,20 @@ class MainActivity : ComponentActivity(), IActivityExtension, ViewModelHolder, W
         if (savedInstanceState == null && Config.checkUpdate) {
             withPermission(Manifest.permission.POST_NOTIFICATIONS) {
                 Config.checkUpdate = it
+            }
+        }
+
+        // 检查存储（读/写外部存储）权限：Android 10 及以下读写模块/日志需要授权，
+        // 未授权则主动弹窗请求，保证打开软件后相关功能可用。
+        if (savedInstanceState == null && Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                withPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) { granted ->
+                    if (!granted) {
+                        toast(CoreR.string.external_rw_permission_denied, Toast.LENGTH_SHORT)
+                    }
+                }
             }
         }
 

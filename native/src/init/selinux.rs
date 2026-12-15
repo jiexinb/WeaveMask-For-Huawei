@@ -1,5 +1,5 @@
 use crate::consts::{PREINITMIRR, SELINUXMOCK};
-use crate::ffi::{MagiskInit, preload_ack, preload_lib, preload_policy, split_plat_cil};
+use crate::ffi::{MagiskInit, preload_lib, split_plat_cil};
 use base::const_format::concatcp;
 use base::nix::fcntl::OFlag;
 use base::{
@@ -69,7 +69,24 @@ impl MagiskInit {
         SELINUX_ENFORCE.unmount().ok();
 
         let mut sepol = SePolicy::from_file(MOCK_LOAD);
-        sepol.magisk_rules();
+        // PATCHSELINUX switch: when disabled, skip Magisk's own sepolicy rules
+        // (custom sepolicy.rule from modules is still honored below).
+        if self.patch_selinux {
+            info!("Injecting Magisk sepolicy rules");
+            sepol.magisk_rules();
+        } else {
+            info!("PATCHSELINUX=false: skipping Magisk sepolicy rules");
+        }
+
+        // SELINUX_MODE: 1 = permissive (宽容) makes every domain permissive in
+        // the patched policy; 0 = enforcing (强制) keeps stock enforcement.
+        if self.selinux_mode == 1 {
+            info!("SELINUX_MODE=permissive: marking all domains permissive");
+            sepol.permissive(vec![]);
+        } else {
+            info!("SELINUX_MODE=enforcing: keeping strict enforcement");
+        }
+
         sepol.load_rules(rules);
         sepol.to_file(SELINUX_LOAD);
 
@@ -123,17 +140,29 @@ impl MagiskInit {
         // Step 1: setup for intercepting init boot control flow
 
         match strat {
-            SePatchStrategy::LdPreload => {
-                info!("SePatchStrategy: LD_PRELOAD");
-
-                cstr!("init-ld").copy_to(preload_lib())?;
-                unsafe {
-                    libc::setenv(raw_cstr!("LD_PRELOAD"), preload_lib().as_ptr(), 1);
+            // v28.1 implementation (restored): 2SI devices set LD_PRELOAD with the
+            // v28.1 preload.c (which calls the real security_load_policy and blocks
+            // on the enforce node) AND hijack the selinuxfs load/enforce nodes.
+            //
+            // v29+ removed the selinuxfs hijack for 2SI and relied only on LD_PRELOAD
+            // intercepting the symbol to dump the policy into /dev/sepolicy. On
+            // Huawei / Kirin devices security_load_policy is statically compiled into
+            // init, so LD_PRELOAD cannot hook it and sepolicy was never patched
+            // (upstream issue #9950: root denied, app reports not installed). With
+            // the selinuxfs node hijack restored, the policy is captured from the
+            // bind-mounted "load" node no matter who calls the real function, so
+            // root and manager detection work again on those devices.
+            SePatchStrategy::LdPreload | SePatchStrategy::SelinuxFs => {
+                let ld_preload = matches!(strat, SePatchStrategy::LdPreload);
+                if ld_preload {
+                    info!("SePatchStrategy: LD_PRELOAD (v28.1 selinuxfs hijack)");
+                    cstr!("init-ld").copy_to(preload_lib())?;
+                    unsafe {
+                        libc::setenv(raw_cstr!("LD_PRELOAD"), preload_lib().as_ptr(), 1);
+                    }
+                } else {
+                    info!("SePatchStrategy: SELINUXFS");
                 }
-                preload_ack().mkfifo(0o666)?;
-            }
-            SePatchStrategy::SelinuxFs => {
-                info!("SePatchStrategy: SELINUXFS");
 
                 if !SELINUX_ENFORCE.exists() {
                     // selinuxfs was not already mounted, mount it ourselves
@@ -206,42 +235,25 @@ impl MagiskInit {
 
         // Step 3: obtain sepolicy, patch, and load the patched sepolicy
 
-        match strat {
-            SePatchStrategy::LdPreload => {
-                // This open will block until preload.so finish writing the sepolicy
-                let mut ack_fd = preload_ack().open(OFlag::O_WRONLY)?;
+        // v28.1 strategy: for LdPreload the real security_load_policy writes the
+        // policy into the selinuxfs "load" node (which we bind-mounted to MOCK_LOAD)
+        // and then blocks reading the "enforce" node (bind-mounted to MOCK_ENFORCE).
+        // For SelinuxFs / Legacy, init is blocked reading the hijacked enforce node
+        // directly. Either way the policy ends up in MOCK_LOAD and init is waiting
+        // on MOCK_ENFORCE, so the exact same patch-and-unblock flow applies.
+        {
+            // This open will block until init (or the LD_PRELOAD wrapper) reads
+            // the hijacked enforce node.
+            let mut mock_enforce = MOCK_ENFORCE.open(OFlag::O_WRONLY)?;
 
-                let mut sepol = SePolicy::from_file(preload_policy());
+            self.cleanup_and_load(&rules);
 
-                // Keep a copy of the original policy for future use
-                preload_policy().copy_to(MOCK_LOAD)?;
-
-                // Remove the files before loading the policy
-                preload_policy().remove()?;
-                preload_ack().remove()?;
-
-                sepol.magisk_rules();
-                sepol.load_rules(&rules);
-                sepol.to_file(SELINUX_LOAD);
-
-                self.restore_overlay_contexts();
-
-                // Write ack to restore preload.so's control flow
-                ack_fd.write_all("0".as_bytes())?;
-            }
-            SePatchStrategy::SelinuxFs | SePatchStrategy::Legacy => {
-                // This open will block until init calls security_getenforce().
-                let mut mock_enforce = MOCK_ENFORCE.open(OFlag::O_WRONLY)?;
-
-                self.cleanup_and_load(&rules);
-
-                // security_getenforce was called, read from real and redirect to mock
-                let mut data = vec![];
-                SELINUX_ENFORCE
-                    .open(OFlag::O_RDONLY)?
-                    .read_to_end(&mut data)?;
-                mock_enforce.write_all(&data)?;
-            }
+            // security_getenforce was called, read from real and redirect to mock
+            let mut data = vec![];
+            SELINUX_ENFORCE
+                .open(OFlag::O_RDONLY)?
+                .read_to_end(&mut data)?;
+            mock_enforce.write_all(&data)?;
         }
 
         // At this point, the init process will be unblocked

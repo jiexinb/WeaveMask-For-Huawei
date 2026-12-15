@@ -51,7 +51,8 @@ class InstallViewModel(svc: NetworkService, markwon: Markwon) : BaseViewModel() 
     val skipOptions = Info.isEmulator || (Info.isSAR && !Info.isFDE && Info.ramdisk)
     val noSecondSlot = !isRooted || !Info.isAB || Info.isEmulator
 
-    private var stepState by mutableIntStateOf(if (skipOptions) 1 else 0)
+    // 选项卡片已移除，直接进入「方式」步骤（step 1）：选好镜像即可安装。
+    private var stepState by mutableIntStateOf(1)
     var step: Int
         get() = stepState
         set(value) {

@@ -28,9 +28,12 @@ import io.github.seyud.weave.dialog.EnvFixDialog
 import io.github.seyud.weave.dialog.UninstallDialog
 import io.github.seyud.weave.utils.TextHolder
 import io.github.seyud.weave.utils.asText
+import com.topjohnwu.superuser.Shell
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.SnackbarDuration
 import kotlin.math.roundToInt
 import io.github.seyud.weave.core.R as CoreR
@@ -143,6 +146,11 @@ class HomeViewModel(
 
     override suspend fun doLoadWork() {
         appState = State.LOADING
+        // 每次进入主页都重新检测 ramdisk / Zygisk 运行时状态：刷入新镜像或
+        // 安装第三方 Zygisk 后，进程启动时的旧快照可能已失效（曾误判禁用）。
+        withContext(Dispatchers.IO) {
+            runCatching { Info.refreshStatus(Shell.getShell()) }
+        }
         managerUpdateSnapshot = UpdateInfo()
         Info.fetchUpdate(svc)?.takeIf { it.hasValidDownload }?.let { updateInfo ->
             managerUpdateSnapshot = updateInfo

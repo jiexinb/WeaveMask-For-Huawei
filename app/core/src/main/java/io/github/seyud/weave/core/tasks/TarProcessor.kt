@@ -91,6 +91,7 @@ class TarProcessor(
                 if (rawData.size >= 256) {
                     // vbmeta partition exist, disable boot vbmeta patch
                     Info.patchBootVbmeta = false
+                    Config.patchVbmeta = false
                     console.add("-- Patching  : $name")
 
                     // Patch flags to AVB_VBMETA_IMAGE_FLAGS_HASHTREE_DISABLED |
@@ -138,7 +139,7 @@ class TarProcessor(
                         "./magiskboot cleanup",
                         "rm -f new-boot.img",
                         "cd /"
-                    ).to(console, logs).exec()
+                    ).to(console, console).exec()
                     boot.write()
                 }
                 recovery

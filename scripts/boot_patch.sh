@@ -6,7 +6,8 @@
 # Usage: boot_patch.sh <bootimage>
 #
 # The following environment variables can configure the installation:
-# KEEPVERITY, KEEPFORCEENCRYPT, PATCHVBMETAFLAG, RECOVERYMODE, LEGACYSAR
+# KEEPVERITY, KEEPFORCEENCRYPT, PATCHVBMETAFLAG, RECOVERYMODE, LEGACYSAR, PATCHSELINUX,
+# SELINUX_MODE, VBMETA_ARCH, VBMETA_HASH, VBMETA_VERSION
 #
 # This script should be placed in a directory with the following files:
 #
@@ -70,11 +71,29 @@ fi
 [ -z $PATCHVBMETAFLAG ] && PATCHVBMETAFLAG=false
 [ -z $RECOVERYMODE ] && RECOVERYMODE=false
 [ -z $LEGACYSAR ] && LEGACYSAR=false
+[ -z $PATCHSELINUX ] && PATCHSELINUX=true
+# SELinux mode: 0 = enforcing (强制), 1 = permissive (宽容)
+[ -z $SELINUX_MODE ] && SELINUX_MODE=0
+# vbmeta patch details (recorded in config + full patch log)
+[ -z $VBMETA_ARCH ] && VBMETA_ARCH=auto
+[ -z $VBMETA_HASH ] && VBMETA_HASH=sha256
+[ -z $VBMETA_VERSION ] && VBMETA_VERSION=v2
 export KEEPVERITY
 export KEEPFORCEENCRYPT
 export PATCHVBMETAFLAG
+export PATCHSELINUX
+export SELINUX_MODE
+export VBMETA_ARCH
+export VBMETA_HASH
+export VBMETA_VERSION
 
 chmod -R 755 .
+
+# Record the original image byte size so we can force the repacked image back
+# to exactly this size. Keeping the patched image byte-for-byte the same size as
+# the stock one is required on Huawei / AVB devices: flash_image refuses an
+# image larger than the partition, and some bootloaders reject a short image.
+ORIG_SIZE=$(wc -c < "$BOOTIMAGE" 2>/dev/null | tr -d ' ')
 
 #########
 # Unpack
@@ -160,6 +179,13 @@ fi
 # Ramdisk Patches
 ##################
 
+# Full patch summary: show exactly how the image will be patched and which
+# values were selected, so the terminal log is complete and self-explanatory.
+ui_print "- Patch options:"
+ui_print "    KEEPVERITY=$KEEPVERITY KEEPFORCEENCRYPT=$KEEPFORCEENCRYPT RECOVERYMODE=$RECOVERYMODE"
+ui_print "    PATCHVBMETAFLAG=$PATCHVBMETAFLAG VBMETA_ARCH=$VBMETA_ARCH VBMETA_HASH=$VBMETA_HASH VBMETA_VERSION=$VBMETA_VERSION"
+ui_print "    PATCHSELINUX=$PATCHSELINUX SELINUX_MODE=$SELINUX_MODE"
+
 ui_print "- Patching ramdisk"
 
 $BOOTMODE && [ -z "$PREINITDEVICE" ] && PREINITDEVICE=$(./magisk --preinit-device)
@@ -172,6 +198,13 @@ echo "KEEPVERITY=$KEEPVERITY" > config
 echo "KEEPFORCEENCRYPT=$KEEPFORCEENCRYPT" >> config
 echo "RECOVERYMODE=$RECOVERYMODE" >> config
 echo "VENDORBOOT=$VENDORBOOT" >> config
+echo "PATCHSELINUX=$PATCHSELINUX" >> config
+echo "SELINUX_MODE=$SELINUX_MODE" >> config
+echo "VBMETA_ARCH=$VBMETA_ARCH" >> config
+echo "VBMETA_HASH=$VBMETA_HASH" >> config
+echo "VBMETA_VERSION=$VBMETA_VERSION" >> config
+# Ensure vbmeta flag is read back truthfully so the UI reflects the real state.
+echo "PATCHVBMETAFLAG=$PATCHVBMETAFLAG" >> config
 if [ -n "$PREINITDEVICE" ]; then
   ui_print "- Pre-init storage partition: $PREINITDEVICE"
   echo "PREINITDEVICE=$PREINITDEVICE" >> config
@@ -246,6 +279,25 @@ fi
 
 ui_print "- Repacking boot image"
 ./magiskboot repack "$BOOTIMAGE" || abort "! Unable to repack boot image"
+
+# Keep the patched image byte-for-byte the original size ("大小原封不动").
+# magiskboot repack already zero-pads a smaller image up to boot.map.size();
+# this is a hard, device-independent guarantee on top of that:
+#   - smaller -> append zeros up to ORIG_SIZE so the flashed image is complete
+#   - larger  -> warn only; truncating here could cut off dtb/signature/bootconfig
+#                tail data and bootloop. Real payloads (kernel/ramdisk/dtb) live
+#                within header-declared sizes, so an over-size image is rare and
+#                is left intact rather than risking a broken flash.
+if [ -n "$ORIG_SIZE" ] && [ -f new-boot.img ]; then
+  NEW_SIZE=$(wc -c < new-boot.img 2>/dev/null | tr -d ' ')
+  if [ -n "$NEW_SIZE" ] && [ "$NEW_SIZE" -lt "$ORIG_SIZE" ]; then
+    dd if=/dev/zero bs=1 count=$((ORIG_SIZE - NEW_SIZE)) >> new-boot.img 2>/dev/null
+  elif [ -n "$NEW_SIZE" ] && [ "$NEW_SIZE" -gt "$ORIG_SIZE" ]; then
+    ui_print "! Patched image ($NEW_SIZE B) exceeds stock ($ORIG_SIZE B): left intact to avoid bootloop"
+  fi
+  FINAL_SIZE=$(wc -c < new-boot.img 2>/dev/null | tr -d ' ')
+  ui_print "- Patched image size: $FINAL_SIZE bytes (stock $ORIG_SIZE bytes)"
+fi
 
 # Restore the original boot partition path
 [ -e "$BOOTNAND" ] && BOOTIMAGE="$BOOTNAND"

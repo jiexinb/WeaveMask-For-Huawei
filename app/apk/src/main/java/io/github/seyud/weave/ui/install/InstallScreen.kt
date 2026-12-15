@@ -6,6 +6,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,12 +37,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Observer
-import io.github.seyud.weave.core.Config
 import io.github.seyud.weave.core.Info
 import io.github.seyud.weave.core.R as CoreR
+import io.github.seyud.weave.core.tasks.MagiskInstaller
+import io.github.seyud.weave.dialog.FlashPartitionDialog
 import io.github.seyud.weave.ui.component.MarkdownText
 import io.github.seyud.weave.ui.component.MiuixTextInputDialog
+import io.github.seyud.weave.ui.flash.FlashViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -67,6 +74,12 @@ enum class InstallMethod {
     DOWNLOAD
 }
 
+// 统一的展开/收起过渡动画：淡入淡出 + 高度渐变，避免子选项出现/消失时一卡一卡。
+private val optionsEnter = fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+        expandVertically(tween(260, easing = FastOutSlowInEasing))
+private val optionsExit = fadeOut(tween(200, easing = FastOutSlowInEasing)) +
+        shrinkVertically(tween(200, easing = FastOutSlowInEasing))
+
 /**
  * 安装页面屏幕
  * 显示安装选项和方法选择
@@ -82,12 +95,10 @@ fun InstallScreen(
     val scope = rememberCoroutineScope()
     val failureText = stringResource(CoreR.string.failure)
 
+    // 选项卡片已移除：开机必需的 vbmeta / sepolicy 修补已固化在刷入层，
+    // 进入安装页直接展示「方式」卡片，选好镜像即可开始安装。
     val step = viewModel.step
-    var keepVerity by remember { mutableStateOf(Config.keepVerity) }
-    var keepEnc by remember { mutableStateOf(Config.keepEnc) }
-    var recovery by remember { mutableStateOf(Config.recovery) }
 
-    val skipOptions = viewModel.skipOptions
     val isRooted = viewModel.isRooted
     val noSecondSlot = viewModel.noSecondSlot
 
@@ -107,6 +118,24 @@ fun InstallScreen(
     }
 
     var showDownloadDialog by rememberSaveable { mutableStateOf(false) }
+
+    // 直接安装/安装到未使用槽位的「请刷入分区」弹窗状态。
+    // 用兜底候选初始化：弹窗一打开就永远有可选项（ramdisk 优先），"安装"按钮立即可用，
+    // 彻底消除"弹窗空列表 / 卡一下才显示 / 要点一下或返回一下才能装"的体验。
+    var showPartitionDialog by rememberSaveable { mutableStateOf(false) }
+    var flashPartitions by remember {
+        mutableStateOf<List<String>>(MagiskInstaller.fallbackFlashPartitions)
+    }
+
+    // 进入安装页即异步预加载真实分区列表覆盖兜底值。shell 探测已是零 fork 微秒级
+    // 且带进程内缓存；缓存预热后这里纯命中、零等待，弹窗列表始终即时可用。
+    LaunchedEffect(Unit) {
+        flashPartitions = withContext(Dispatchers.IO) {
+            runCatching { MagiskInstaller.listFlashPartitions() }
+                .getOrDefault(MagiskInstaller.fallbackFlashPartitions)
+        }
+    }
+
     // 标记下载对话框是否由"选择安装方式"触发（而非编辑已有 URL），
     // 用于在未确认关闭时回退方式选择（移植自上游 a5bca883）
     var selectingDownloadMethod by rememberSaveable { mutableStateOf(false) }
@@ -218,32 +247,8 @@ fun InstallScreen(
             ) {
                 Spacer(modifier = Modifier.height(8.dp))
 
-                if (!skipOptions) {
-                    OptionsCard(
-                        step = step,
-                        keepVerity = keepVerity,
-                        keepEnc = keepEnc,
-                        recovery = recovery,
-                        isSAR = Info.isSAR,
-                        isFDE = Info.isFDE,
-                        hasRamdisk = Info.ramdisk,
-                        onKeepVerityChange = {
-                            keepVerity = !keepVerity
-                            Config.keepVerity = keepVerity
-                        },
-                        onKeepEncChange = {
-                            keepEnc = !keepEnc
-                            Config.keepEnc = keepEnc
-                        },
-                        onRecoveryChange = {
-                            recovery = !recovery
-                            Config.recovery = recovery
-                        },
-                        onNextClick = { viewModel.step = 1 }
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
+                // 「选项」卡片已移除：修补项在刷入层恒定开启，无需用户设置。
+                // 直接进入「方式」卡片，选择镜像即可安装。
                 MethodCard(
                     step = step,
                     selectedMethod = selectedMethod,
@@ -285,8 +290,16 @@ fun InstallScreen(
                                         return@launch
                                     }
                             }
-                            viewModel.composeFlashRequest()?.let {
-                                onNavigateToFlash(it.request.action, it.request.dataUri)
+                            // 直接安装 / 安装到未使用槽位：直接弹出「请刷入分区」对话框。
+                            // 列表已用兜底候选初始化并在进页时异步刷新，点"开始"立即弹窗、
+                            // 无 shell 阻塞；"安装"按钮始终可用，无需返回或二次点击。
+                            if (selectedMethod == InstallMethod.DIRECT ||
+                                selectedMethod == InstallMethod.INACTIVE_SLOT) {
+                                showPartitionDialog = true
+                            } else {
+                                viewModel.composeFlashRequest()?.let {
+                                    onNavigateToFlash(it.request.action, it.request.dataUri)
+                                }
                             }
                         }
                     }
@@ -301,137 +314,22 @@ fun InstallScreen(
             }
         }
     )
-}
 
-/**
- * 安装选项卡片
- * 显示安装前的配置选项
- */
-@Composable
-private fun OptionsCard(
-    step: Int,
-    keepVerity: Boolean,
-    keepEnc: Boolean,
-    recovery: Boolean,
-    isSAR: Boolean,
-    isFDE: Boolean,
-    hasRamdisk: Boolean,
-    onKeepVerityChange: () -> Unit,
-    onKeepEncChange: () -> Unit,
-    onRecoveryChange: () -> Unit,
-    onNextClick: () -> Unit
-) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Ok,
-                    contentDescription = null,
-                    tint = if (step > 0) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceContainer,
-                    modifier = Modifier.size(24.dp)
-                )
-
-                Spacer(modifier = Modifier.width(16.dp))
-
-                Text(
-                    text = stringResource(CoreR.string.install_options_title),
-                    style = MiuixTheme.textStyles.body1,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-
-                if (step == 0) {
-                    TextButton(
-                        text = stringResource(CoreR.string.install_next),
-                        onClick = onNextClick
-                    )
-                }
-            }
-
-            if (step > 0) {
-                Spacer(modifier = Modifier.height(16.dp))
-
-                if (!isSAR) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onKeepVerityChange
-                            )
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            state = if (keepVerity) ToggleableState.On else ToggleableState.Off,
-                            onClick = onKeepVerityChange
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = stringResource(CoreR.string.keep_dm_verity),
-                            style = MiuixTheme.textStyles.body1
-                        )
-                    }
-                }
-
-                if (isFDE) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onKeepEncChange
-                            )
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            state = if (keepEnc) ToggleableState.On else ToggleableState.Off,
-                            onClick = onKeepEncChange
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = stringResource(CoreR.string.keep_force_encryption),
-                            style = MiuixTheme.textStyles.body1
-                        )
-                    }
-                }
-
-                if (!hasRamdisk) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onRecoveryChange
-                            )
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            state = if (recovery) ToggleableState.On else ToggleableState.Off,
-                            onClick = onRecoveryChange
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = stringResource(CoreR.string.recovery_mode),
-                            style = MiuixTheme.textStyles.body1
-                        )
-                    }
-                }
+    FlashPartitionDialog(
+        state = FlashPartitionDialog.State(
+            visible = showPartitionDialog,
+            partitions = flashPartitions
+        ),
+        onDismiss = { showPartitionDialog = false },
+        onConfirm = { partition ->
+            showPartitionDialog = false
+            // 把用户选择的分区传给刷写代码后再导航
+            FlashViewModel.setBootPartition(partition)
+            viewModel.composeFlashRequest()?.let {
+                onNavigateToFlash(it.request.action, it.request.dataUri)
             }
         }
-    }
+    )
 }
 
 /**
@@ -476,7 +374,7 @@ private fun MethodCard(
                 Icon(
                     imageVector = MiuixIcons.Ok,
                     contentDescription = null,
-                    tint = if (step > 1) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceContainer,
+                    tint = MiuixTheme.colorScheme.primary,
                     modifier = Modifier.size(24.dp)
                 )
 
@@ -560,8 +458,8 @@ private fun MethodCard(
 
                     AnimatedVisibility(
                         visible = isMethodDownload && downloadUrl.isNotBlank(),
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically()
+                        enter = optionsEnter,
+                        exit = optionsExit
                     ) {
                         Column(
                             modifier = Modifier

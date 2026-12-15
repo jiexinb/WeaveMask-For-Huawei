@@ -48,6 +48,15 @@ impl MagiskInit {
                     self.preinit_dev = val.to_string();
                     return false;
                 }
+                if key == "PATCHSELINUX" {
+                    // "false" disables injection of Magisk's sepolicy rules;
+                    // any other value (or absence) keeps patching enabled.
+                    self.patch_selinux = val != "false";
+                }
+                if key == "SELINUX_MODE" {
+                    // 0 = enforcing (strict), 1 = permissive (宽容).
+                    self.selinux_mode = val.parse().unwrap_or(0);
+                }
                 true
             })
         }

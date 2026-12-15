@@ -58,7 +58,8 @@ interface ImageExtractor {
 
 abstract class MagiskInstallImpl protected constructor(
     protected val console: MutableList<String>,
-    private val logs: MutableList<String>
+    private val logs: MutableList<String>,
+    protected val bootPartition: String = ""
 ) {
 
     private lateinit var installDir: ExtendedFile
@@ -92,6 +93,7 @@ abstract class MagiskInstallImpl protected constructor(
             "RECOVERYMODE=${Config.recovery} " +
             "VENDORBOOT=${Info.isVendorBoot} " +
             "SLOT=$slot " +
+            "BOOT_PARTITION=$bootPartition " +
             "find_boot_image; echo \$BOOTIMAGE"
         val bootPath = ("($cmd)").fsh()
         if (bootPath.isEmpty()) {
@@ -454,11 +456,20 @@ abstract class MagiskInstallImpl protected constructor(
             File(installDir, "stock_boot.img").createNewFile()
         }
 
+        // vbmeta 与 SELinux(sepolicy) 修补是华为 / AVB 设备能否正常开机的硬性前提，
+        // 必须与界面的勾选状态解耦：界面上这两个开关默认不勾选（只用于控制子选项是
+        // 否展开），但底层刷入时恒定开启，否则未清除的 vbmeta flag / 未修补的 sepolicy
+        // 会直接导致卡开机。用户勾选后仅改变 SELINUX_MODE / VBMETA_* 这些细化参数。
         val cmds = arrayOf(
             "cd $installDir",
             "KEEPFORCEENCRYPT=${Config.keepEnc} " +
             "KEEPVERITY=${Config.keepVerity} " +
-            "PATCHVBMETAFLAG=${Info.patchBootVbmeta} " +
+            "PATCHVBMETAFLAG=true " +
+            "PATCHSELINUX=true " +
+            "SELINUX_MODE=${Config.selinuxMode} " +
+            "VBMETA_ARCH=${Config.vbmetaArch.ifEmpty { "auto" }} " +
+            "VBMETA_HASH=${Config.vbmetaHash} " +
+            "VBMETA_VERSION=${Config.vbmetaVersion} " +
             "RECOVERYMODE=${Config.recovery} " +
             "LEGACYSAR=${Info.legacySAR} " +
             "sh boot_patch.sh $targetImage")
@@ -481,8 +492,12 @@ abstract class MagiskInstallImpl protected constructor(
         return true
     }
 
-    private fun String.sh() = shell.newJob().add(this).to(console, logs).exec()
-    private fun Array<String>.sh() = shell.newJob().add(*this).to(console, logs).exec()
+    // 镜像修补的完整日志：boot_patch.sh 的 ui_print 走 stdout，而 magiskboot 的
+    // 详细信息（解包/重打包/fstab/dtb/hexpatch 等）全部走 stderr。此前 stderr 只
+    // 写入静默的 logs 列表，终端看不到，导致"修补镜像日志不完整"。这里让 stdout
+    // 和 stderr 都进入 console（Compose 下即 outItems，会同步到终端与日志文件）。
+    private fun String.sh() = shell.newJob().add(this).to(console, console).exec()
+    private fun Array<String>.sh() = shell.newJob().add(*this).to(console, console).exec()
     private fun String.fsh() = ShellUtils.fastCmd(shell, this)
 
     protected suspend fun patchFile(file: Uri, usbDeviceName: String? = null) =
@@ -529,8 +544,9 @@ abstract class MagiskInstallImpl protected constructor(
 
 abstract class ConsoleInstaller(
     console: MutableList<String>,
-    logs: MutableList<String>
-) : MagiskInstallImpl(console, logs) {
+    logs: MutableList<String>,
+    bootPartition: String = ""
+) : MagiskInstallImpl(console, logs, bootPartition) {
     override suspend fun exec(): Boolean {
         val success = super.exec()
         if (success) {
@@ -573,15 +589,17 @@ class MagiskInstaller {
 
     class SecondSlot(
         console: MutableList<String>,
-        logs: MutableList<String>
-    ) : ConsoleInstaller(console, logs) {
+        logs: MutableList<String>,
+        bootPartition: String = ""
+    ) : ConsoleInstaller(console, logs, bootPartition) {
         override suspend fun operations() = secondSlot()
     }
 
     class Direct(
         console: MutableList<String>,
-        logs: MutableList<String>
-    ) : ConsoleInstaller(console, logs) {
+        logs: MutableList<String>,
+        bootPartition: String = ""
+    ) : ConsoleInstaller(console, logs, bootPartition) {
         override suspend fun operations() = direct()
     }
 
@@ -615,5 +633,89 @@ class MagiskInstaller {
 
     class FixEnv : CallBackInstaller() {
         override suspend fun operations() = fixEnv()
+    }
+
+    companion object {
+        // 分区列表在一台设备上是固定的（只有刷机/换机才会变），进程内探测一次后
+        // 常驻缓存：进入安装页、点"开始"弹分区框都直接命中缓存，做到"打开即用"，
+        // 不再每次重复跑 shell。Shell 探测脚本本身也已优化为纯 shell 内建、零 fork。
+        @Volatile
+        private var cachedFlashPartitions: List<String>? = null
+
+        /**
+         * 分区弹窗初始值：不预置任何设备可能没有的分区。
+         * 只列真实探测到的分区；探测为空时 UI 跳过弹窗，走 find_boot_image 自动探测。
+         */
+        val fallbackFlashPartitions: List<String> = emptyList()
+
+        /**
+         * 自包含的分区表探测命令（每次都用 APK 里的最新逻辑，不依赖 shell 会话里
+         * 可能陈旧的 list_flash_partitions 函数）。三处探测，纯 shell 内建零 fork：
+         *   1. /dev/block/by-name* 各常见符号链接位置的节点名（华为是符号链接，
+         *      不能用 -e 过滤，会把指向块设备的链接误判为不存在）；
+         *   2. /proc/cmdline（'=' 归一化后整词精确匹配）；
+         *   3. /sys/dev/block/*/uevent PARTNAME —— 华为隐藏 by-name 时的权威来源，
+         *      find_boot_image 也靠它解析，两者看到的分区一致。
+         *
+         * 只输出设备上真实存在的分区：没有对应分区就不报告，绝不做兜底猜测。
+         * 单行空格分隔输出（fastCmd 只取最后一行），ramdisk 变体优先。
+         */
+        private const val PROBE_CMD = """
+            _n=' ';
+            for _p in /dev/block/by-name/* /dev/block/bootdevice/by-name/* /dev/block/platform/*/by-name/* /dev/block/by-name/system/*; do
+              _b=${'$'}{_p##*/}; case "${'$'}_b" in '*') continue;; esac; _n="${'$'}_n${'$'}_b ";
+            done;
+            _c=' '; read -r _c < /proc/cmdline 2>/dev/null; _c="${'$'}_c"; _c="${'$'}{_c//=/ }"; _n="${'$'}_n${'$'}_c ";
+            for _u in /sys/dev/block/*/uevent; do
+              [ -r "${'$'}_u" ] || continue;
+              while IFS='=' read -r _k _v; do
+                [ "${'$'}_k" = PARTNAME ] && _n="${'$'}_n${'$'}_v ";
+              done < "${'$'}_u";
+            done;
+            _out='';
+            for _part in ramdisk recovery_ramdisk init_boot vendor_boot recovery boot; do
+              case "${'$'}_n" in
+                *" ${'$'}_part "*|*" ${'$'}{_part}_a "*|*" ${'$'}{_part}_b "*) _out="${'$'}_out${'$'}_part ";;
+              esac;
+            done;
+            echo "${'$'}_out"
+        """
+
+        /**
+         * 列出设备上真实存在、可用于刷入 Magisk 的候选分区名（带进程内缓存）。
+         * 顺序仅为推荐展示（ramdisk 优先），绝不新增设备不存在的候选。
+         * 空结果不缓存，留给 shell 就绪后的重探机会。
+         */
+        @JvmStatic
+        fun listFlashPartitions(): List<String> {
+            cachedFlashPartitions?.let { if (it.isNotEmpty()) return it }
+
+            val out = runCatching {
+                ShellUtils.fastCmd(Shell.getShell(), PROBE_CMD)
+            }.getOrDefault("")
+            val found = out.split(Regex("\\s+"))
+                .map { it.trim() }.filter { it.isNotEmpty() }
+                .distinct()
+
+            val order = listOf(
+                "ramdisk", "recovery_ramdisk", "init_boot", "vendor_boot", "recovery", "boot"
+            )
+            val result = found.sortedBy { order.indexOf(it).let { i -> if (i < 0) order.size else i } }
+            if (result.isNotEmpty()) cachedFlashPartitions = result
+            return result
+        }
+
+        /** 刷机/换机后如需强制重检，或点"开始"弹分区框前调用，清空缓存。 */
+        @JvmStatic
+        fun clearFlashPartitionsCache() {
+            cachedFlashPartitions = null
+        }
+
+        /** 强制重新探测（清缓存 + 立即探测），用于点"开始"时的即时获取。 */
+        @JvmStatic
+        fun listFlashPartitionsFresh(): List<String> {
+            cachedFlashPartitions = null
+            return listFlashPartitions()
+        }
     }
 }

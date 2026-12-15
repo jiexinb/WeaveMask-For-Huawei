@@ -67,7 +67,8 @@ class FlashViewModel(private val savedState: SavedStateHandle) : BaseViewModel()
         rows = 40,
         cellWidthPixels = 0,
         cellHeightPixels = 0,
-        transcriptRows = null,
+        // 保留足够多的历史行，保证镜像修补的完整日志都可向上滚动查看
+        transcriptRows = 20000,
     )
 
     private val terminalReady = CompletableDeferred<Unit>()
@@ -145,11 +146,11 @@ class FlashViewModel(private val savedState: SavedStateHandle) : BaseViewModel()
                         if (Info.isEmulator)
                             MagiskInstaller.Emulator(outItems, logItems).exec()
                         else
-                            MagiskInstaller.Direct(outItems, logItems).exec()
+                            MagiskInstaller.Direct(outItems, logItems, consumeBootPartition()).exec()
                     }
                     Const.Value.FLASH_INACTIVE_SLOT -> {
                         showReboot = false
-                        MagiskInstaller.SecondSlot(outItems, logItems).exec()
+                        MagiskInstaller.SecondSlot(outItems, logItems, consumeBootPartition()).exec()
                     }
                     Const.Value.PATCH_FILE -> {
                         val uri = uris.singleOrNull()
@@ -252,8 +253,25 @@ class FlashViewModel(private val savedState: SavedStateHandle) : BaseViewModel()
 
     fun restartPressed() = reboot()
 
-    private companion object {
+    companion object {
         /** 标记这次刷写已经启动过（SavedStateHandle 会写进该路由条目的 saved state）。 */
         const val KEY_STARTED = "started"
+
+        /**
+         * 直接安装弹窗中用户选择的刷入分区（ramdisk / recovery_ramdisk / boot / ...）。
+         * 从安装页导航过来前由弹窗写入，startFlashing 时消费一次后清空。
+         */
+        @Volatile
+        var pendingBootPartition: String = ""
+
+        fun setBootPartition(partition: String) {
+            pendingBootPartition = partition
+        }
+
+        fun consumeBootPartition(): String {
+            val value = pendingBootPartition
+            pendingBootPartition = ""
+            return value
+        }
     }
 }

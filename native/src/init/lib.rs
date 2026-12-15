@@ -44,6 +44,13 @@ pub mod ffi {
         argv: *mut *mut c_char,
         config: BootConfig,
         overlay_con: Vec<OverlayAttr>,
+        // Whether to inject Magisk's own sepolicy rules. Read from the config
+        // written by boot_patch.sh (PATCHSELINUX). Defaults to true because the
+        // Huawei-compatible sepolicy patching depends on it.
+        patch_selinux: bool,
+        // SELinux enforcement mode: 0 = enforcing (strict), 1 = permissive (宽容).
+        // Read from config (SELINUX_MODE) written by boot_patch.sh.
+        selinux_mode: i32,
     }
 
     unsafe extern "C++" {

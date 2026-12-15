@@ -376,12 +376,36 @@ is_gt_gki_13() {
 
 # Require RECOVERYMODE, VENDORBOOT, SLOT to be set.
 # After calling this method, BOOTIMAGE will be set.
+#
+# Huawei / Kirin devices split the kernel and the ramdisk into separate
+# partitions ("kernel" and "ramdisk"). On those devices the ramdisk partition is
+# the one that actually contains the boot ramdisk that Magisk patches, so we
+# always prefer a "ramdisk" partition over "boot" whenever one exists. This is
+# also the target selected in the direct-install dialog.
 find_boot_image() {
   BOOTIMAGE=
+  # An explicit partition chosen by the user in the direct-install dialog wins.
+  # BOOT_PARTITION is set as a shell variable by the app before invoking us.
+  if [ -n "$BOOT_PARTITION" ]; then
+    if [ -e "/dev/block/by-name/${BOOT_PARTITION}$SLOT" ]; then
+      BOOTIMAGE="/dev/block/by-name/${BOOT_PARTITION}$SLOT"
+    elif [ -e "/dev/block/by-name/$BOOT_PARTITION" ]; then
+      BOOTIMAGE="/dev/block/by-name/$BOOT_PARTITION"
+    else
+      BOOTIMAGE=$(find_block "${BOOT_PARTITION}$SLOT" "$BOOT_PARTITION")
+    fi
+    [ -n "$BOOTIMAGE" ] && return
+    # Selected partition vanished: fall through to auto detection.
+  fi
   if $VENDORBOOT; then
     BOOTIMAGE="/dev/block/by-name/vendor_boot$SLOT"
   elif $RECOVERYMODE; then
     BOOTIMAGE=$(find_block "recovery$SLOT" "sos")
+  elif [ -e "/dev/block/by-name/ramdisk$SLOT" ]; then
+    # Huawei: kernel and ramdisk are split; prefer the ramdisk partition over boot
+    BOOTIMAGE="/dev/block/by-name/ramdisk$SLOT"
+  elif [ -e "/dev/block/by-name/ramdisk" ]; then
+    BOOTIMAGE="/dev/block/by-name/ramdisk"
   elif [ -e "/dev/block/by-name/init_boot$SLOT" ] && is_gt_gki_13; then
     # init_boot is only used with GKI 13+. It is possible that some devices with init_boot
     # partition still uses Android 12 GKI or previous kernels, so we need to explicitly detect that scenario.

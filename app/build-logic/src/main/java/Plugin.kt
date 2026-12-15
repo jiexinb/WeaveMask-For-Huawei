@@ -9,7 +9,8 @@ import java.util.Random
 // CI builds are always reproducible
 val RAND_SEED = if (System.getenv("CI") != null) 42 else 0
 lateinit var RANDOM: Random
-val ABI_SUPPORT_LIST = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+// 仅保留 arm 架构（64 位 arm64-v8a + 32 位 armeabi-v7a），移除 x86 / x86_64。
+val ABI_SUPPORT_LIST = listOf("armeabi-v7a", "arm64-v8a")
 
 private val props = Properties()
 

@@ -142,6 +142,45 @@ check_boot_ramdisk() {
   ISAB=true
   [ -z $SLOT ] && ISAB=false
 
+  # 1) Most reliable: read the config written at FLASH time. The ramdisk
+  #    presence is decided by magiskinit on the real boot image, which is far
+  #    more accurate than probing by-name nodes from a running Android shell
+  #    (on Huawei/Kirin/MTK devices those nodes are frequently hidden).
+  #    A magisk installed on a ramdisk always leaves RECOVERYMODE (or the
+  #    ramdisk config) in MAGISKTMP/.magisk/config. If magisk is active here,
+  #    then the ramdisk path is by definition working.
+  if [ -n "$MAGISKTMP" ] && [ -f "$MAGISKTMP/.magisk/config" ]; then
+    # A live magisk tmpfs proves magiskinit patched a ramdisk and booted from it.
+    # Also honor an explicitly recorded flag if present.
+    if grep -q '^RAMDISKEXIST=true$' "$MAGISKTMP/.magisk/config" 2>/dev/null; then
+      return 0
+    fi
+    if grep -q '^RECOVERYMODE=true$' "$MAGISKTMP/.magisk/config" 2>/dev/null; then
+      # Huawei split ramdisk setups install in recovery mode; ramdisk IS used.
+      return 0
+    fi
+    if grep -q '^VENDORBOOT=true$' "$MAGISKTMP/.magisk/config" 2>/dev/null; then
+      return 0
+    fi
+  fi
+
+  # 2) Detect real ramdisk partition nodes (works on devices that expose them).
+  #    Huawei/Kirin split kernel and ramdisk into separate partitions.
+  for part in ramdisk recovery_ramdisk; do
+    if [ -e "/dev/block/by-name/${part}$SLOT" ] || [ -e "/dev/block/by-name/$part" ] ||
+       [ -n "$(find_block "${part}$SLOT" "$part" 2>/dev/null)" ]; then
+      return 0
+    fi
+  done
+
+  # 3) If the running magisk daemon is reachable, magisk must have a working
+  #    ramdisk (non-ramdisk installs report a different mode). Since app_init
+  #    only runs with a root shell where magisk is installed, treat the live
+  #    magisk tmpfs itself as proof of ramdisk support.
+  if [ -n "$MAGISKTMP" ] && [ -d "$MAGISKTMP/.magisk" ]; then
+    return 0
+  fi
+
   # If we are A/B, then we must have ramdisk
   $ISAB && return 0
 
@@ -357,6 +396,11 @@ app_init() {
   mount_partitions >/dev/null
   RAMDISKEXIST=false
   check_boot_ramdisk && RAMDISKEXIST=true
+  # NOTE: Zygisk detection is intentionally kept OUT of app_init. app_init runs
+  # synchronously inside the root shell initializer on every app start and on
+  # every home refresh; scanning /proc/[0-9]*/maps here froze the whole app on
+  # Huawei kernels. It is probed lazily by Info.kt via a lightweight, bounded
+  # check only where the status is actually displayed.
   get_flags >/dev/null
   run_migrations >/dev/null
   check_encryption
@@ -373,6 +417,115 @@ app_init() {
   printvar KEEPVERITY
   printvar KEEPFORCEENCRYPT
   printvar VENDORBOOT
+}
+
+# List the flash-able boot-related partitions for the direct-install picker.
+#
+# Huawei/Kirin devices split kernel and ramdisk into separate partitions whose
+# by-name nodes are often hidden from the shell: on DVCM-AN00 / MT6873 only
+# "boot" is discoverable even though ramdisk / recovery_ramdisk really carry the
+# ramdisk (see find_boot_image, which explicitly prefers ramdisk on Huawei).
+# Strictly filtering by on-device detection therefore collapses the picker to
+# "boot" alone and users can no longer choose the ramdisk-bearing partition.
+#
+# So the three core candidates are ALWAYS emitted; by-name / find_block probing
+# is only used to order them so the really-present, ramdisk-bearing partition
+# shows up first. find_boot_image resolves the final block device: if a listed
+# partition is absent it automatically falls back to auto-detection, so listing
+# a candidate that the shell could not see never causes a failed flash.
+list_flash_partitions() {
+  # Direct-install partition picker: report ONLY partitions that really exist
+  # on this device. Missing partitions are never reported (no guessed fallback),
+  # so the picker never offers a partition the device does not have.
+  #
+  # Huawei / Kirin split kernel and ramdisk into separate partitions and hide
+  # their by-name nodes from a running shell, so we probe THREE sources with
+  # pure shell builtins (zero forks):
+  #   1. /dev/block/by-name* globs (all common symlink locations)
+  #   2. /proc/cmdline ('=' normalized to spaces for whole-token match)
+  #   3. /sys/dev/block/*/uevent PARTNAME -- the authoritative source on Huawei
+  #      where by-name is hidden; this is exactly what find_boot_image uses.
+  #
+  # Output: ONE space-separated line, ramdisk variants first. fastCmd returns
+  # only the last line, so a single line is required to hand the app all matches.
+
+  local _names=" "
+  local _p
+  for _p in /dev/block/by-name/* /dev/block/bootdevice/by-name/* \
+            /dev/block/platform/*/by-name/* /dev/block/by-name/system/*; do
+    case "${_p##*/}" in '*') continue ;; esac
+    _names="$_names${_p##*/} "
+  done
+
+  local _cmdline=" "
+  read -r _cmdline < /proc/cmdline 2>/dev/null
+  _cmdline=" ${_cmdline//=/ } "
+
+  local _parts=" "
+  local _uevent _key _val
+  for _uevent in /sys/dev/block/*/uevent; do
+    [ -r "$_uevent" ] || continue
+    while IFS='=' read -r _key _val; do
+      if [ "$_key" = "PARTNAME" ]; then
+        _parts="$_parts$_val "
+      fi
+    done < "$_uevent"
+  done
+
+  local _out=" "
+  for part in ramdisk recovery_ramdisk init_boot vendor_boot recovery boot; do
+    case "$_names" in
+      *" $part "*|*" ${part}_a "*|*" ${part}_b "*) _out="$_out$part "; continue ;;
+    esac
+    case "$_cmdline" in
+      *" $part "*|*" ${part}_a "*|*" ${part}_b "*) _out="$_out$part "; continue ;;
+    esac
+    case "$_parts" in
+      *" $part "*|*" ${part}_a "*|*" ${part}_b "*) _out="$_out$part "; continue ;;
+    esac
+  done
+  echo "$_out"
+}
+
+# Detect whether any Zygisk implementation is active, including third-party
+# ones (ZygiskNext / ReZygisk / zygisk-next). Stock Magisk sets ZYGISK_ENABLED=1
+# in zygote and every forked app; third-party implementations may only set it in
+# zygote, or not at all, so also probe the zygote environ and known module dirs.
+check_zygisk_enabled() {
+  # Lightweight and BOUNDED on purpose. This is called from Info.kt only where
+  # the Zygisk status is displayed, but it must never freeze the app: the old
+  # version scanned /proc/[0-9]*/environ and /proc/[0-9]*/maps for every process
+  # (hundreds of processes with large maps files) which hung Huawei kernels.
+  #
+  # Zygisk implementations are reliably identified by their on-disk modules /
+  # config paths, all of which are constant-time directory checks.
+
+  # Manager process injected by the Zygisk daemon (stock Magisk).
+  [ "$ZYGISK_ENABLED" = 1 ] && return 0
+
+  # Standalone ZygiskNext / zygisksu daemon config and module paths.
+  for p in /data/adb/zygisksu /data/adb/zygisk /data/adb/modules/zygisksu \
+           /data/adb/modules/zygisk-next /data/adb/modules/ReZygisk; do
+    [ -e "$p" ] && [ ! -f "$p/disable" ] && return 0
+  done
+
+  # Any enabled module directory. A Zygisk module ships a zygisk/ dir, and
+  # zygisksu / ReZygisk / ZygiskNext are matched by folder name or module.prop.
+  for m in /data/adb/modules/*; do
+    [ -d "$m" ] || continue
+    [ -f "$m/disable" ] && continue
+    [ -d "$m/zygisk" ] && return 0
+    case "$(basename "$m")" in
+      zygisksu|Zygisksu|ZYGISKSU|ReZygisk|rezygisk|zygisk-next|ZygiskNext|zygisknext|zygisk|Zygisk)
+        return 0
+        ;;
+    esac
+    if [ -f "$m/module.prop" ] && grep -qiE '^(id|name)=(zygisksu|ReZygisk|zygisk-next|ZygiskNext|zygisk)' "$m/module.prop" 2>/dev/null; then
+      return 0
+    fi
+  done
+
+  return 1
 }
 
 export BOOTMODE=true

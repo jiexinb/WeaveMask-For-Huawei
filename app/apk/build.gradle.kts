@@ -23,8 +23,11 @@ android {
     buildTypes {
         release {
             optimization.enable = true
+            // 资源缩减：移除被删除的选项卡片等不再引用的资源，减小 APK 体积
+            isShrinkResources = true
         }
     }
+
 }
 
 dependencies {
