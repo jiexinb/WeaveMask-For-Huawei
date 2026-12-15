@@ -49,9 +49,10 @@ class IntDBProperty(
         synchronized(this) {
             this.value = value
         }
-        thisRef.coroutineScope.launch {
-            thisRef.settingsDB.put(name, value)
-        }
+        // 关键设置（zygisk / multiuser / mnt_ns 等）在改完后用户可能立刻重启，
+        // 异步 launch 写库有竞态：进程被杀时 magisk.db 仍是旧值，重启后开关"自己弹回"。
+        // 强制同步落盘，保证重启后读到的一定是刚设置的值。
+        runBlocking { thisRef.settingsDB.put(name, value) }
     }
 }
 
