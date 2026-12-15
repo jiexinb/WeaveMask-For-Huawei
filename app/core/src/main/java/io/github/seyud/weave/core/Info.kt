@@ -165,6 +165,14 @@ object Info {
         zygiskDetectedByShell = runCatching {
             fastCmdResult(shell, "check_zygisk_enabled")
         }.getOrDefault(false)
+        // 冷启动时 UI 可能抢在 Info.init() 之前渲染,导致 ramdisk 停留在默认
+        // false、首页误显示"Ramdisk 不支持"。这里从已刷入的 config 轻量重读
+        // 一次,保证进主页时状态正确(不重跑整套 app_init)。
+        runCatching {
+            fastCmd(shell, "grep -m1 '^RAMDISKEXIST=' \\$(magisk --path)/.magisk/config 2>/dev/null")
+                .substringAfter('=', "").trim()
+                .let { if (it.isNotEmpty()) ramdisk = it.toBoolean() }
+        }
     }
 
     fun init(shell: Shell) {

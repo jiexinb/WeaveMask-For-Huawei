@@ -23,7 +23,10 @@ android {
     buildTypes {
         release {
             optimization.enable = true
-            // 资源缩减：移除被删除的选项卡片等不再引用的资源，减小 APK 体积
+            // 代码压缩 + 资源缩减：显著减小 APK 体积。
+            // proguard-rules.pro 已 keep kotlinx.serialization / Parcelable /
+            // Wire / libsu 等反射入口，R8 full mode 下功能不受影响。
+            isMinifyEnabled = true
             isShrinkResources = true
         }
     }

@@ -281,7 +281,9 @@ object Config : PreferenceConfig, DBConfig {
         return if (value.trim().endsWith(".json", ignoreCase = true)) endpoint.indexUrl else endpoint.baseUrl
     }
 
-    var zygisk by dbSettings(Key.ZYGISK, Info.isEmulator)
+    // 华为机上用户依赖 Zygisk(LSPosed 等),清 data 后 magisk.db 重建时
+    // 默认必须为开启,否则 zygisk 模块被 ignore、zygote 不注入。
+    var zygisk by dbSettings(Key.ZYGISK, true)
     var suManager by dbStrings(Key.SU_MANAGER, "", true)
     var keyStoreRaw by dbStrings(Key.KEYSTORE, "", true)
 
