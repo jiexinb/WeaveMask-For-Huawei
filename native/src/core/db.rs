@@ -264,10 +264,7 @@ impl MagiskD {
 
     pub fn get_db_settings(&self) -> SqliteResult<DbSettings> {
         let mut cfg = DbSettings {
-            // Huawei builds rely on Zygisk (LSPosed etc.). When magisk.db is
-            // recreated (e.g. after wiping /data/adb), default to enabled so
-            // zygisk modules are not ignored and zygote gets injected.
-            zygisk: true,
+            zygisk: self.is_emulator,
             ..Default::default()
         };
         self.db_exec_with_rows("SELECT * FROM settings", &[], &mut cfg)
