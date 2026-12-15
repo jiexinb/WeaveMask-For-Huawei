@@ -654,32 +654,32 @@ class MagiskInstaller {
          *   1. /dev/block/by-name* 各常见符号链接位置的节点名（华为是符号链接，
          *      不能用 -e 过滤，会把指向块设备的链接误判为不存在）；
          *   2. /proc/cmdline（'=' 归一化后整词精确匹配）；
-         *   3. /sys/dev/block/*/uevent PARTNAME —— 华为隐藏 by-name 时的权威来源，
+         *   3. sysfs uevent 的 PARTNAME —— 华为隐藏 by-name 时的权威来源，
          *      find_boot_image 也靠它解析，两者看到的分区一致。
          *
          * 只输出设备上真实存在的分区：没有对应分区就不报告，绝不做兜底猜测。
          * 单行空格分隔输出（fastCmd 只取最后一行），ramdisk 变体优先。
          */
-        private const val PROBE_CMD = """
-            _n=' ';
-            for _p in /dev/block/by-name/* /dev/block/bootdevice/by-name/* /dev/block/platform/*/by-name/* /dev/block/by-name/system/*; do
-              _b=${'$'}{_p##*/}; case "${'$'}_b" in '*') continue;; esac; _n="${'$'}_n${'$'}_b ";
-            done;
-            _c=' '; read -r _c < /proc/cmdline 2>/dev/null; _c="${'$'}_c"; _c="${'$'}{_c//=/ }"; _n="${'$'}_n${'$'}_c ";
-            for _u in /sys/dev/block/*/uevent; do
-              [ -r "${'$'}_u" ] || continue;
-              while IFS='=' read -r _k _v; do
-                [ "${'$'}_k" = PARTNAME ] && _n="${'$'}_n${'$'}_v ";
-              done < "${'$'}_u";
-            done;
-            _out='';
-            for _part in ramdisk recovery_ramdisk init_boot vendor_boot recovery boot; do
-              case "${'$'}_n" in
-                *" ${'$'}_part "*|*" ${'$'}{_part}_a "*|*" ${'$'}{_part}_b "*) _out="${'$'}_out${'$'}_part ";;
-              esac;
-            done;
-            echo "${'$'}_out"
-        """
+        private val PROBE_CMD = listOf(
+            "_n=' ';",
+            "for _p in /dev/block/by-name/\u002a /dev/block/bootdevice/by-name/\u002a /dev/block/platform/\u002a/by-name/\u002a /dev/block/by-name/system/\u002a; do",
+            "  _b=\${_p##\u002a/}; case \"\$_b\" in '*') continue;; esac; _n=\"\$_n\$_b \";",
+            "done;",
+            "_c=' '; read -r _c < /proc/cmdline 2>/dev/null; _c=\"\$_c\"; _c=\"\${_c//=/ }\"; _n=\"\$_n\$_c \";",
+            "for _u in /sys/dev/block/\u002a/uevent; do",
+            "  [ -r \"\$_u\" ] || continue;",
+            "  while IFS='=' read -r _k _v; do",
+            "    [ \"\$_k\" = PARTNAME ] && _n=\"\$_n\$_v \";",
+            "  done < \"\$_u\";",
+            "done;",
+            "_out='';",
+            "for _part in ramdisk recovery_ramdisk init_boot vendor_boot recovery boot; do",
+            "  case \"\$_n\" in",
+            "    *\" \$_part \"*|*\" \${_part}_a \"*|*\" \${_part}_b \"*) _out=\"\$_out\$_part \";;",
+            "  esac;",
+            "done;",
+            "echo \"\$_out\""
+        ).joinToString("\n")
 
         /**
          * 列出设备上真实存在、可用于刷入 Magisk 的候选分区名（带进程内缓存）。
